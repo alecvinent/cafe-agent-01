@@ -1,0 +1,26 @@
+# Environment files
+.env
+local.env
+dev.env
+prod.env
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+venv/
+.venv/
+
+# Poetry
+poetry.toml
+
+# IDE
+.idea/
+.vscode/
+
+# Logs
+*.log
+
+# OS
+.DS_Store
