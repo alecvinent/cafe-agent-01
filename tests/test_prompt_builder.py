@@ -8,7 +8,7 @@ from app.models.conversation import Context
 class TestPromptBuilder(unittest.TestCase):
     def test_build_prompt_includes_context(self):
         context = Context(intent="browse")
-        data = {"items": [{"name": "Coffee", "price": 3.0}], "offers": []}
+        data = {"daily_menu": [{"name": "Coffee", "price": 3.0}], "offers": []}
         prompt = build_prompt(context, "What do you have?", data)
 
         self.assertIn("Coffee", prompt)
@@ -19,7 +19,7 @@ class TestPromptBuilder(unittest.TestCase):
     def test_build_prompt_includes_offers(self):
         context = Context(intent="order")
         data = {
-            "items": [{"name": "Coffee", "price": 3.0}],
+            "daily_menu": [{"name": "Coffee", "price": 3.0}],
             "offers": [{"title": "Happy Hour", "discount_percent": 10}],
         }
         prompt = build_prompt(context, "I'll take a coffee", data)
@@ -29,10 +29,10 @@ class TestPromptBuilder(unittest.TestCase):
 
     def test_build_prompt_includes_rules(self):
         context = Context(intent="recommend")
-        data = {"items": [], "offers": []}
+        data = {"daily_menu": [], "offers": []}
         prompt = build_prompt(context, "What's good?", data)
 
-        self.assertIn("Always mention prices", prompt)
+        self.assertIn("Only suggest items from today", prompt)
         self.assertIn("Never invent menu items", prompt)
 
     def test_parse_llm_response_extracts_reply(self):

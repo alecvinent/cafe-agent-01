@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import UTC, datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -14,8 +14,8 @@ class Message(BaseModel):
         },
     )
     role: str  # "user" | "agent"
-    content: str
-    timestamp: datetime = Field(default_factory=datetime.utcnow)
+    content: str = Field(max_length=2000)
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
 class Context(BaseModel):
@@ -72,8 +72,8 @@ class Conversation(BaseModel):
     session_id: str
     messages: list[Message] = []
     context: Context = Field(default_factory=Context)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
 class ChatRequest(BaseModel):
@@ -85,8 +85,8 @@ class ChatRequest(BaseModel):
             }
         },
     )
-    session_id: str
-    message: str
+    session_id: str = Field(pattern=r"^[a-zA-Z0-9_-]+$")
+    message: str = Field(max_length=2000)
 
 
 class ChatResponse(BaseModel):

@@ -1,12 +1,8 @@
-from app.services.api_client import (
-    _get_client,
-)
-from app.services.api_client import (
-    create_order as api_create,
-)
-from app.services.api_client import (
-    get_orders as api_list,
-)
+from httpx import HTTPStatusError, TimeoutException
+
+from app.services.api_client import _get_client
+from app.services.api_client import create_order as api_create
+from app.services.api_client import get_orders as api_list
 
 
 async def create_order(
@@ -54,5 +50,5 @@ async def update_order_status(order_id: str, status: str) -> dict | None:
         resp = await client.put(f"/orders/{order_id}", json={"status": status})
         resp.raise_for_status()
         return resp.json()
-    except Exception:
+    except (HTTPStatusError, TimeoutException):
         return None

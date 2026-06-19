@@ -25,5 +25,9 @@ class Settings(BaseSettings):
     cafe_api_base_url: str
     cafe_api_test_secret: str = ""
 
+    api_key: str = ""
+
+    whatsapp_contact: str = ""
+
 
 settings = Settings()

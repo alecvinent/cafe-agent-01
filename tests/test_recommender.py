@@ -26,7 +26,7 @@ class TestRecommender(unittest.IsolatedAsyncioTestCase):
             items = await get_all_menu_items(category="soups")
 
         self.assertEqual(len(items), 2)
-        self.assertEqual(items[0]["name"], "Soup")
+        mock_get.assert_called_once_with(category="soups", search=None)
 
     async def test_get_all_menu_items_filters_by_max_price(self):
         with patch("app.services.menu_service.get_products") as mock_get:
