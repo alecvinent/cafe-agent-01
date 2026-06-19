@@ -1,6 +1,7 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Query, Request
 
 from app.agent.order_agent import chat
+from app.limiter import limiter
 from app.models.conversation import ChatRequest, ChatResponse
 
 router = APIRouter()
@@ -41,7 +42,8 @@ router = APIRouter()
         }
     },
 )
-async def agent_chat(body: ChatRequest):
+@limiter.limit("10/minute")
+async def agent_chat(request: Request, body: ChatRequest):  # noqa: ARG001
     result = await chat(
         session_id=body.session_id,
         message=body.message,
@@ -68,7 +70,7 @@ async def agent_chat(body: ChatRequest):
         }
     },
 )
-async def reset_conversation(session_id: str):
+async def reset_conversation(session_id: str = Query(pattern=r"^[a-zA-Z0-9_-]+$")):
     from app.database.mongodb import get_db
 
     db = get_db()

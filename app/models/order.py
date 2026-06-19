@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import Enum
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -24,10 +24,10 @@ class OrderItem(BaseModel):
             }
         },
     )
-    menu_item_id: str
-    name: str
-    quantity: int = 1
-    unit_price: float
+    menu_item_id: str = Field(pattern=r"^[a-zA-Z0-9_-]+$")
+    name: str = Field(max_length=200, min_length=1)
+    quantity: int = Field(ge=1, le=100, default=1)
+    unit_price: float = Field(ge=0, le=10000)
 
 
 class Order(BaseModel):
@@ -64,7 +64,7 @@ class Order(BaseModel):
     total: float = 0.0
     status: OrderStatus = OrderStatus.pending
     notes: str | None = None
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     confirmed_at: datetime | None = None
 
 

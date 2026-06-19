@@ -22,12 +22,6 @@ async def get_menu_item_by_id(item_id: str) -> dict | None:
     return await get_product_by_id(item_id)
 
 
-async def get_menu_items_by_ids(item_ids: list[str]) -> list[dict]:
-    all_items = await get_products(limit=200)
-    id_set = set(item_ids)
-    return [item for item in all_items if item.get("id") in id_set]
-
-
 async def get_categories() -> list[str]:
     items = await get_products(limit=200)
     cats = {item.get("category") for item in items if item.get("category")}

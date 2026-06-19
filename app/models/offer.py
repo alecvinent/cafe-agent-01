@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import UTC, datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -13,7 +13,7 @@ class Offer(BaseModel):
     min_items: int = 1
     free_item_id: str | None = None
     active: bool = True
-    valid_from: datetime = Field(default_factory=datetime.utcnow)
+    valid_from: datetime = Field(default_factory=lambda: datetime.now(UTC))
     valid_until: datetime
 
 

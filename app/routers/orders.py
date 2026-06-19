@@ -1,6 +1,7 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query, Request
 
-from app.models.order import OrderCreate
+from app.limiter import limiter
+from app.models.order import OrderCreate, OrderStatus
 from app.services.order_service import (
     create_order,
     get_order_by_id,
@@ -46,7 +47,8 @@ router = APIRouter()
         }
     },
 )
-async def place_order(body: OrderCreate):
+@limiter.limit("20/minute")
+async def place_order(request: Request, body: OrderCreate):  # noqa: ARG001
     order = await create_order(
         session_id=body.session_id,
         items=body.items,
@@ -136,7 +138,7 @@ async def get_order(order_id: str):
         }
     },
 )
-async def list_orders(session_id: str):
+async def list_orders(session_id: str = Query(pattern=r"^[a-zA-Z0-9_-]+$")):
     orders = await get_orders_by_session(session_id)
     return orders
 
@@ -179,7 +181,7 @@ async def list_orders(session_id: str):
         },
     },
 )
-async def set_order_status(order_id: str, status: str):
+async def set_order_status(order_id: str, status: OrderStatus):
     order = await update_order_status(order_id, status)
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
