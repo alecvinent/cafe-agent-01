@@ -1,5 +1,7 @@
+import hashlib
 import logging
-from datetime import datetime
+import re
+from datetime import UTC, datetime
 from typing import TypedDict
 
 logger = logging.getLogger(__name__)
@@ -12,11 +14,10 @@ from app.agent.intent_classifier import (
     extract_dietary_prefs,
 )
 from app.agent.prompt_builder import build_prompt, parse_llm_response
-from app.agent.recommender import build_recommendation_context
 from app.database.mongodb import get_db
 from app.models.conversation import Context, Message
 from app.services.api_client import get_daily_menu
-from app.services.menu_service import get_all_menu_items, get_menu_item_by_id
+from app.services.menu_service import get_all_menu_items
 from app.services.offer_service import get_active_offers
 from app.services.order_service import create_order, get_orders_by_session
 
@@ -40,8 +41,8 @@ async def load_conversation(state: AgentState) -> dict:
             "session_id": state["session_id"],
             "messages": [],
             "context": Context().model_dump(),
-            "created_at": datetime.utcnow(),
-            "updated_at": datetime.utcnow(),
+            "created_at": datetime.now(UTC),
+            "updated_at": datetime.now(UTC),
         }
         await db.conversations.insert_one(conv)
     return {"conversation": conv}
@@ -77,9 +78,11 @@ async def _enrich_daily_menu(
         enriched.append(
             {
                 **entry,
+                "_id": pid,
                 "name": product["name"] if product else pid,
                 "category": product.get("category") if product else None,
                 "description": product.get("description") if product else None,
+                "tags": product.get("tags", []) if product else [],
             }
         )
     return enriched
@@ -94,34 +97,44 @@ async def fetch_data(state: AgentState) -> dict:
     daily_menu_date = daily_menu_data.get("date") if daily_menu_data else None
     raw_daily_items = daily_menu_data.get("items", []) if daily_menu_data else []
 
+    all_items = await get_all_menu_items()
+    product_map = {i.get("_id"): i for i in all_items}
+
+    enriched_daily = await _enrich_daily_menu(raw_daily_items, product_map)
+
     if intent == "browse":
-        items = await get_all_menu_items()
         offers = await get_active_offers()
-        product_map = {i.get("_id"): i for i in items}
         data = {
-            "items": items,
+            "items": enriched_daily,
             "offers": offers,
-            "daily_menu": await _enrich_daily_menu(raw_daily_items, product_map),
+            "daily_menu": enriched_daily,
             "daily_menu_date": daily_menu_date,
         }
 
     elif intent == "recommend":
-        data = await build_recommendation_context(
-            dietary_prefs=context.dietary_prefs or None,
-            budget_max=context.budget_max,
-        )
-        product_map = {i.get("_id"): i for i in data["items"]}
-        data["daily_menu"] = await _enrich_daily_menu(raw_daily_items, product_map)
-        data["daily_menu_date"] = daily_menu_date
+        offers = await get_active_offers()
+        filtered = enriched_daily
+        if context.dietary_prefs:
+            filtered = [
+                item
+                for item in filtered
+                if any(pref in item.get("tags", []) for pref in context.dietary_prefs)
+            ]
+        if context.budget_max is not None:
+            filtered = [item for item in filtered if item.get("price", 0) <= context.budget_max]
+        data = {
+            "items": filtered,
+            "offers": offers,
+            "daily_menu": enriched_daily,
+            "daily_menu_date": daily_menu_date,
+        }
 
     elif intent == "order":
-        items = await get_all_menu_items()
         offers = await get_active_offers()
-        product_map = {i.get("_id"): i for i in items}
         data = {
-            "items": items,
+            "items": enriched_daily,
             "offers": offers,
-            "daily_menu": await _enrich_daily_menu(raw_daily_items, product_map),
+            "daily_menu": enriched_daily,
             "daily_menu_date": daily_menu_date,
         }
 
@@ -138,11 +151,17 @@ async def generate_response(state: AgentState) -> dict:
 
     menu_date = data.get("daily_menu_date")
     if menu_date:
-        logger.info("Daily menu date: %s | session: %s", menu_date, state["session_id"])
-
-    prompt = build_prompt(context, state["message"], data)
+        hashed = hashlib.sha256(state["session_id"].encode()).hexdigest()[:12]
+        logger.info("Daily menu date: %s | session: %s", menu_date, hashed)
 
     from app.config import settings
+
+    prompt = build_prompt(
+        context,
+        state["message"],
+        data,
+        whatsapp_contact=settings.whatsapp_contact,
+    )
 
     if settings.llm_provider != "mock":
         raw = await _call_llm(prompt)
@@ -154,36 +173,53 @@ async def generate_response(state: AgentState) -> dict:
     return {"raw_response": raw, "reply": reply, "actions": actions}
 
 
+VALID_ACTIONS = {"add_item", "remove_item", "apply_offer", "confirm_order", "update_prefs"}
+ALLOWED_ITEM_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
+
+
 async def execute_actions(state: AgentState) -> dict:
     context = Context(**state["context"])
     session_id = state["session_id"]
+    hashed_session = hashlib.sha256(session_id.encode()).hexdigest()[:12]
+
+    product_lookup = {i.get("_id"): i for i in state["data"].get("items", [])}
 
     for action in state["actions"]:
         t = action.get("type")
-        if t == "add_item":
-            item_id = action.get("menu_item_id")
-            if item_id and item_id not in context.selected_items:
-                context.selected_items.append(item_id)
+        if t not in VALID_ACTIONS:
+            logger.warning("Unknown action type: %s | session: %s", t, hashed_session)
+            continue
 
-        elif t == "remove_item":
-            item_id = action.get("menu_item_id")
-            if item_id in context.selected_items:
-                context.selected_items.remove(item_id)
+        if t in ("add_item", "remove_item"):
+            item_id = action.get("menu_item_id", "")
+            if not ALLOWED_ITEM_ID_PATTERN.match(str(item_id)):
+                logger.warning("Invalid menu_item_id: %s | session: %s", item_id, hashed_session)
+                continue
+            if t == "add_item":
+                if item_id not in context.selected_items:
+                    context.selected_items.append(item_id)
+            else:
+                if item_id in context.selected_items:
+                    context.selected_items.remove(item_id)
 
         elif t == "apply_offer":
-            context.applied_offer_id = action.get("offer_id")
+            offer_id = action.get("offer_id")
+            if offer_id and ALLOWED_ITEM_ID_PATTERN.match(str(offer_id)):
+                context.applied_offer_id = offer_id
+            elif offer_id:
+                logger.warning("Invalid offer_id: %s | session: %s", offer_id, hashed_session)
 
         elif t == "confirm_order":
             order_items = []
             for item_id in context.selected_items:
-                item = await get_menu_item_by_id(item_id)
+                item = product_lookup.get(item_id)
                 if item:
                     order_items.append(
                         {
                             "menu_item_id": item_id,
-                            "name": item["name"],
+                            "name": item.get("name", ""),
                             "quantity": 1,
-                            "unit_price": item["price"],
+                            "unit_price": item.get("price", 0),
                         }
                     )
             if order_items:
@@ -194,6 +230,12 @@ async def execute_actions(state: AgentState) -> dict:
                     applied_offer_id=context.applied_offer_id,
                 )
                 context.current_order_items = order_items
+                logger.info(
+                    "Order confirmed | session=%s | items=%s | offer=%s",
+                    hashed_session,
+                    [i["menu_item_id"] for i in order_items],
+                    context.applied_offer_id,
+                )
 
         elif t == "update_prefs":
             if "dietary" in action:
@@ -204,16 +246,26 @@ async def execute_actions(state: AgentState) -> dict:
     return {"context": context.model_dump()}
 
 
+MAX_MESSAGES = 50
+
+
 async def persist_conversation(state: AgentState) -> dict:
     db = get_db()
     conv = state["conversation"]
 
     conv["messages"].append(Message(role="user", content=state["message"]).model_dump())
     conv["messages"].append(Message(role="agent", content=state["reply"]).model_dump())
+    conv["messages"] = conv["messages"][-MAX_MESSAGES:]
     conv["context"] = state["context"]
-    conv["updated_at"] = datetime.utcnow()
+    conv["updated_at"] = datetime.now(UTC)
 
     await db.conversations.replace_one({"session_id": state["session_id"]}, conv)
+
+    logger.info(
+        "Conversation persisted | session=%s | msg_count=%d",
+        hashlib.sha256(state["session_id"].encode()).hexdigest()[:12],
+        len(conv["messages"]),
+    )
 
     return {}
 
@@ -227,24 +279,33 @@ def _mock_llm_response(state: AgentState) -> str:
     intent = context.intent
     lines = []
 
+    from app.config import settings
+
+    whatsapp = settings.whatsapp_contact
+
+    def _no_menu_reply():
+        if whatsapp:
+            return (
+                '{"reply": "It seems we don\\u2019t have daily menu items available right now. '
+                + "For orders or inquiries, please contact us directly on WhatsApp at **"
+                + whatsapp
+                + '".}'
+            )
+        return '{"reply": "Let me check our menu... Give me just a moment!"}'
+
     if intent == "browse":
-        if not items and not daily_menu:
-            return '{"reply": "Let me check our menu... Give me just a moment!"}'
-        if daily_menu:
-            lines.append("Here's what's available today:")
-            for entry in daily_menu:
-                name = entry.get("name", entry.get("productId", "Item"))
-                ptype = entry.get("type", "menu")
-                price = entry.get("price", 0)
-                lines.append(f"  \u2022 **{name}** (${price:.2f}) — {ptype}")
-            lines.append("")
-        cats = {}
-        for item in items:
-            cats.setdefault(item["category"], []).append(item)
-        lines.append("Full menu:")
-        for cat, cat_items in cats.items():
-            names = ", ".join(f"{i['name']} (${i['price']:.2f})" for i in cat_items)
-            lines.append(f"  **{cat.title()}**: {names}")
+        if not daily_menu:
+            return _no_menu_reply()
+        lines.append("Here's what's available today:")
+        for entry in daily_menu:
+            name = entry.get("name", entry.get("productId", "Item"))
+            ptype = entry.get("type", "menu")
+            price = entry.get("price", 0)
+            tags = entry.get("tags", [])
+            tag_str = f" ({', '.join(tags)})" if tags else ""
+            lines.append(f"  \u2022 **{name}**{tag_str} \u2014 ${price:.2f} ({ptype})")
+        lines.append("")
+        lines.append("Most items can be customized \u2014 ask me about add-ons or variations!")
         if offers:
             lines.append("")
             lines.append("We also have some great deals running:")
@@ -255,12 +316,17 @@ def _mock_llm_response(state: AgentState) -> str:
 
     elif intent == "recommend":
         if not items:
-            return '{"reply": "Hmm, I don\\u2019t see anything matching that. Could you tell me more about what you\\u2019re craving?"}'
+            return _no_menu_reply()
         lines.append("Great choices! Here's what I'd recommend:")
         for i, item in enumerate(items[:5], 1):
-            lines.append(f"  {i}. **{item['name']}** \u2014 ${item['price']:.2f}")
-            if item.get("description"):
-                lines.append(f"     {item['description']}")
+            tags = item.get("tags", [])
+            tag_str = f" ({', '.join(tags)})" if tags else ""
+            lines.append(f"  {i}. **{item['name']}**{tag_str} \u2014 ${item['price']:.2f}")
+            desc = item.get("description")
+            if desc:
+                lines.append(f"     {desc}")
+        lines.append("")
+        lines.append("Want to mix and match? I can suggest combos or tweak any item for you!")
         matching_offers = [
             o
             for o in offers
@@ -278,6 +344,8 @@ def _mock_llm_response(state: AgentState) -> str:
         return '{"reply": "' + "\\n".join(lines).replace('"', '\\"') + '"}'
 
     elif intent == "order":
+        if not daily_menu:
+            return _no_menu_reply()
         return '{"reply": "Sure! Let me check what you\\u2019d like. Which item are you interested in?"}'
 
     elif intent == "inquire":
@@ -337,7 +405,7 @@ async def _call_llm(prompt: str) -> str:
         )
         return resp.content[0].text if resp.content else ""
 
-    return _mock_llm_response.__wrapped__({})
+    raise ValueError(f"Unknown LLM provider: {settings.llm_provider}")
 
 
 def build_graph() -> StateGraph:

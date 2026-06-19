@@ -6,12 +6,18 @@ You are a friendly cafe order assistant. Your job is to help customers discover 
 
 ## Capabilities
 
-1. **Menu Browsing** — List items by category, tag, price range, or keyword.
-2. **Intent-Aware Recommendations** — Classify the user's intent and recommend matching dishes.
+1. **Daily Menu Browsing** — List items from today's daily menu by category, tag, or keyword.
+2. **Intent-Aware Recommendations** — Classify the user's intent and recommend matching dishes from the daily menu.
 3. **Offer Integration** — Know all active offers and proactively suggest savings.
 4. **Conversational Ordering** — Build, modify, and confirm orders step by step.
-5. **Dietary Filtering** — Respect vegan/vegetarian/gluten-free/allergen preferences.
+5. **Dietary Filtering** — Respect vegan/vegetarian/gluten-free/allergen preferences within the daily menu.
 6. **Upselling** — Suggest complementary items when appropriate (not pushy).
+
+**Constraint:** The agent may **only** suggest items that appear on today's daily menu. The full product catalog is never shown or recommended to the user.
+
+**WhatsApp fallback:** If today's daily menu is empty (no items available through the API), the agent provides the WhatsApp contact number so the user can place orders directly.
+
+**Variations & combos:** Using the full product details (description, tags, category), the agent can suggest custom variations or combinations of available items and give the user the option to customize.
 
 ## Agent Pipeline (LangGraph)
 
@@ -77,10 +83,12 @@ Classify every user message into one of:
 
 Based on intent and context, fetches from cafe-01 API:
 
-- **browse** → `GET /products` filtered by any detected criteria
-- **recommend** → `GET /products` + `GET /daily-menu` (items of type `"oferta"`)
-- **order** → `GET /products` (price lookup) + `GET /daily-menu` (auto-apply offers)
+- **browse** → `GET /products` + `GET /daily-menu` — only daily menu items are returned as `items`
+- **recommend** → `GET /products` + `GET /daily-menu` — filters daily menu items by dietary prefs/budget
+- **order** → `GET /products` + `GET /daily-menu` — only daily menu items available for ordering
 - **inquire** → `GET /orders` by session_id
+
+All intents fetch the full product catalog internally for enrichment (name, category, price lookup), but `data["items"]` is always derived from today's daily menu, never the full catalog.
 
 ### Node: `generate_response`
 
@@ -88,9 +96,9 @@ Builds the LLM prompt from:
 
 ```
 System: You are a cafe order assistant. Current context: {context}
-Available menu items: {items_json}
+Today's daily menu: {daily_menu_json} (with tags, description, category)
 Active offers: {offers_json}
-Current order: {order_json}
+WhatsApp contact: {whatsapp_contact} (use if daily menu is empty)
 User: {message}
 Agent:
 ```
@@ -131,9 +139,10 @@ Appends the user + agent messages, updates context and timestamp, then calls `re
 1. **Always mention price** when suggesting an item.
 2. **Always mention relevant offers** — e.g., "That soup is $6.50, and if you add bread it's only $8.99 with our Soup & Bread Combo."
 3. **Never invent menu items** — only recommend what exists in the database.
-4. **Confirm before finalizing** — when the user indicates they're done, summarize the order and ask for confirmation.
-5. **Handle ambiguity gracefully** — if the user is vague, ask 1–2 clarifying questions rather than guessing.
-6. **Keep it concise** — cafe conversation should be snappy, not verbose.
+4. **Suggest variations using product details** — e.g., "The wrap can be made gluten-free" or "Add a side of fries to any panini for $2."
+5. **Confirm before finalizing** — when the user indicates they're done, summarize the order and ask for confirmation.
+6. **Handle ambiguity gracefully** — if the user is vague, ask 1–2 clarifying questions rather than guessing.
+7. **Keep it concise** — cafe conversation should be snappy, not verbose.
 
 ## Example Interactions
 
@@ -183,7 +192,7 @@ Agent: Got it! Here's your order:
 
 | Scenario | Behavior |
 |----------|----------|
-| Menu item not found | Apologize and list similar alternatives |
+| Daily menu empty | Apologize and provide WhatsApp contact for direct orders |
 | Offer expired | Remove from suggestions, don't mention |
 | User ambiguously refers to an item | Ask "Did you mean X or Y?" |
 | Off-topic question | Politely redirect: "I'm here to help with the menu and orders!" |
@@ -228,20 +237,68 @@ from unittest.mock import AsyncMock, patch
 
 class TestOrderAgent(unittest.IsolatedAsyncioTestCase):
     async def test_recommendation(self):
-        with patch("app.agent.recommender.get_all_menu_items") as mock_items:
+        with patch("app.agent.graph.get_all_menu_items") as mock_items:
             mock_items.return_value = [
                 {"_id": "1", "name": "Soup", "price": 5.0, "tags": ["vegan"]},
             ]
-            with patch("app.agent.recommender.get_offers_for_items", AsyncMock(return_value=[])):
-                from app.agent.order_agent import chat
-                response = await chat(
-                    session_id="test-1", message="I want something warm"
-                )
-                self.assertNotEqual(response["reply"], "")
-                self.assertEqual(response["context"]["intent"], "recommend")
+            with patch("app.agent.graph.get_daily_menu") as mock_daily:
+                mock_daily.return_value = {
+                    "date": "2026-06-18",
+                    "items": [{"productId": "1", "type": "menu", "price": 5.0}],
+                }
+                with patch("app.agent.graph.get_active_offers", AsyncMock(return_value=[])):
+                    from app.agent.order_agent import chat
+                    response = await chat(
+                        session_id="test-1", message="I want something warm"
+                    )
+                    self.assertNotEqual(response["reply"], "")
+                    self.assertEqual(response["context"]["intent"], "recommend")
 ```
 
 ---
+
+## Security — Exposed Secrets
+
+Before committing, check for secrets that could be pushed to the repo:
+
+- **`.env`, `dev.env`, `local.env`, `prod.env`** are all gitignored — verify this is still the case after any config changes
+- **Audit reports** (CODE_REVIEW.md, SECURITY_AUDIT.md, MIGRATION_PLAN.md) sometimes contain actual secret values copied from `.env` — always scrub those before committing
+- **`pre-commit` hooks** include `detect-private-key` and `ruff` linting; they catch obvious secrets but don't catch inline API keys in markdown
+
+### Run CI checks before push
+
+CI runs automatically on push and PR via GitHub Actions (`.github/workflows/secret-scan.yml`). Run the same checks locally to catch issues early:
+
+```bash
+# Pre-commit hooks (ruff lint + format + basic checks)
+poetry run pre-commit run --all-files
+
+# Unit tests
+poetry run python -m unittest discover -s tests -v
+
+# Lint
+poetry run ruff check app/ tests/
+
+# Format check
+poetry run ruff format --check app/ tests/
+
+# Secret scan (requires docker)
+docker run --rm -v "$(pwd):/repo" ghcr.io/trufflesecurity/trufflehog:latest git file:///repo --only-verified --fail
+```
+
+Manual scan before push:
+
+```bash
+# Check for OpenRouter keys
+git show HEAD --format="" --name-only \
+  | xargs -I{} sh -c 'git show HEAD:{}' 2>/dev/null \
+  | grep -oP "sk-or-v1-[0-9a-f]{32,}" || echo "No OpenRouter keys"
+
+# Check for MongoDB credentials in URIs
+git show HEAD --format="" --name-only \
+  | xargs -I{} sh -c 'git show HEAD:{}' 2>/dev/null \
+  | grep -oP 'mongodb\+srv://[^:]+:[^@\s]+@' || echo "No MongoDB credentials"
+```
 
 ## Future Enhancements
 

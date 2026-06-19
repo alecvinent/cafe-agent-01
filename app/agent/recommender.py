@@ -19,9 +19,8 @@ async def build_recommendation_context(
         items = [item for item in items if any(tag in item.get("tags", []) for tag in tags)]
 
     item_ids = [item["_id"] for item in items]
-    item_categories = list({item["category"] for item in items})
 
-    offers = await get_offers_for_items(item_ids, item_categories)
+    offers = await get_offers_for_items(item_ids)
 
     return {
         "items": items,
