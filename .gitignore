@@ -1,8 +1,6 @@
 # Environment files
 .env
-local.env
-dev.env
-prod.env
+*.env
 
 # Python
 __pycache__/
@@ -24,3 +22,7 @@ poetry.toml
 
 # OS
 .DS_Store
+
+CODE_REVIEW.md
+MIGRATION_PLAN.md
+SECURITY_AUDIT.md
