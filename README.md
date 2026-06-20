@@ -1,226 +1,202 @@
 # Cafe Agent — AI-Powered Cafe Order Assistant
 
-An intelligent order-taking agent for cafes that understands natural language requests, fetches menu items and offers from the **cafe-01 API** (`http://localhost:3000/api/v1`), and recommends dishes to customers. Conversation history is persisted in MongoDB.
+An intelligent order-taking agent that understands natural language requests, fetches menu items and offers from the **cafe-01 API**, and recommends dishes to customers. Built with LangGraph + FastAPI. Conversation history is persisted in MongoDB.
 
 ## Architecture
 
 ```
-┌──────────────┐     ┌──────────────────┐     ┌─────────────┐
-│   Client     │────▶│   FastAPI App    │────▶│  AI Agent   │
-│ (Web/Mobile) │     │  (REST + SSE)    │     │  (LLM/NLP)  │
-└──────────────┘     └──────────────────┘     └──────┬──────┘
-                                                     │
-                          ┌──────────────────────────┤
-                          ▼                          ▼
-                   ┌──────────────┐          ┌──────────────┐
-                   │  cafe-01 API │          │   MongoDB    │
-                   │  /api/v1     │          │ (conversations│
-                   │  ─ products  │          │  only)       │
-                   │  ─ orders    │          └──────────────┘
-                   │  ─ daily-menu│
-                   └──────────────┘
+┌──────────────┐      ┌──────────────┐      ┌──────────────────┐
+│   Client     │─────▶│   FastAPI    │─────▶│  LangGraph       │
+│ (REST/CLI)   │      │  (app/main)  │      │  StateGraph      │
+│              │      │              │      │  6 nodes         │
+│  POST /agent │      │  chat()      │      │  ainvoke()       │
+│  /chat       │      │  order_agent │      └──────┬───────────┘
+│  /menu/*     │      │  .py         │             │
+│  /orders/*   │      └──────────────┘             │
+└──────────────┘                                   │
+                                                   ▼
+                                       ┌─────────────────────┐
+                                       │   cafe-01 API       │
+                                       │  httpx client       │
+                                       │  /products          │
+                                       │  /daily-menu        │
+                                       │  /orders            │
+                                       └──────────┬──────────┘
+                                                  │
+                                       ┌──────────▼──────────┐
+                                       │   MongoDB (Motor)    │
+                                       │  conversations       │
+                                       └─────────────────────┘
 ```
-
-### Layers
-
-| Layer | Responsibility |
-|-------|---------------|
-| **Routers** | HTTP endpoints, request validation |
-| **Agent** | LangGraph pipeline (intent, fetch, LLM, actions) |
-| **Services** | HTTP client to cafe-01 API (products, orders, daily-menu) |
-| **Models** | Pydantic schemas for conversation state |
-| **Database** | MongoDB connection — conversations only |
 
 ## Tech Stack
 
-- **FastAPI** — async Python web framework
-- **MongoDB** (via `motor`) — conversation persistence only
-- **cafe-01 API** — source of truth for products, orders, daily menu
-- **LangGraph** — workflow orchestration (StateGraph)
-- **Pydantic** — data validation & settings
-- **LLM** (OpenAI / Anthropic / OpenRouter) — natural language understanding
+| Layer | Technology |
+|-------|------------|
+| **Web framework** | FastAPI (async) |
+| **Agent orchestration** | LangGraph `StateGraph` |
+| **LLM providers** | OpenAI, Anthropic, OpenRouter (or `mock` for dev) |
+| **Database** | MongoDB via `motor` (async) — conversations only |
+| **Menu source** | cafe-01 API (HTTP via `httpx`) |
+| **Validation** | Pydantic v2 + pydantic-settings |
+| **Auth** | Optional `X-API-Key` header |
+| **Rate limiting** | slowapi |
+| **Dev tools** | pre-commit, ruff |
+| **Testing** | `unittest` (stdlib) with `IsolatedAsyncioTestCase` |
 
----
+## Prerequisites
 
-## User Stories
+- Python 3.11+
+- [Poetry](https://python-poetry.org/)
+- MongoDB (local via Docker, or remote)
+- cafe-01 API running (the upstream menu/order service)
+- (Optional) API key for OpenAI / Anthropic / OpenRouter
 
-### Customer-facing
-
-1. **Natural Language Search**
-   > As a customer, I want to describe my craving in plain English so the agent can find matching dishes.
-   - *Acceptance:* "I want something warm and spicy" returns all spicy soups and curries.
-
-2. **Offer-Aware Recommendations**
-   > As a customer, I want the agent to tell me about current deals and discounts so I can save money.
-   - *Acceptance:* Agent surfaces active offers when recommending items or when user asks "any deals?"
-
-3. **Dietary Preference Filtering**
-   > As a customer with dietary restrictions, I want the agent to recommend only items that fit my needs.
-   - *Acceptance:* "What's vegan here?" filters out non-vegan items; agent explains why.
-
-4. **Combo & Meal Deal Suggestions**
-   > As a customer, I want the agent to suggest combos or meal bundles based on what I'm ordering.
-   - *Acceptance:* Adding a sandwich triggers "Would you like a combo with fries and a drink for $2 extra?"
-
-5. **Conversational Ordering**
-   > As a customer, I want to place, modify, and confirm my order through natural conversation.
-   - *Acceptance:* "I'll take two cappuccinos and a croissant" → agent confirms items, totals, and asks for confirmation.
-
-6. **Order Status Inquiry**
-   > As a customer, I want to ask about my order status.
-   - *Acceptance:* "Where's my order?" returns current status (preparing/ready/served).
-
-7. **Budget-Conscious Suggestions**
-   > As a customer on a budget, I want the agent to recommend items within a price range.
-   - *Acceptance:* "Something under $8" returns only items ≤ $8.
-
-### Cafe Owner / Admin
-
-8. **Upselling**
-   > As a cafe owner, I want the agent to intelligently upsell based on the customer's current selection.
-   - *Acceptance:* Customer orders coffee → agent suggests a pastry with 10% off.
-
-9. **Menu & Offer Management**
-   > As a cafe owner, I want to manage menu items and offers via the cafe-01 admin panel and have the agent immediately reflect changes.
-   - *Acceptance:* Adding a new product or daily offer in cafe-01 makes it available for agent recommendations within seconds.
-
----
-
-## API Endpoints
-
-| Method | Path | Description |
-|--------|------|-------------|
-| `POST` | `/agent/chat` | Send a message to the agent (returns JSON) |
-| `GET`  | `/agent/chat/stream` | SSE stream of agent response |
-| `POST` | `/agent/reset` | Reset conversation context |
-| `GET`  | `/menu` | List all menu items |
-| `GET`  | `/menu/{id}` | Get menu item details |
-| `GET`  | `/offers` | List daily offers (type `"oferta"`) |
-| `POST` | `/orders` | Place an order |
-| `GET`  | `/orders/{id}` | Get order status |
-
----
-
-## Data Sources
-
-| Data | Source | Details |
-|------|--------|---------|
-| Menu items | cafe-01 API | `GET /api/v1/products` — public, paginated |
-| Offers / deals | cafe-01 API | `GET /api/v1/daily-menu` — items of type `"oferta"` |
-| Orders | cafe-01 API | `POST /api/v1/orders`, `GET /api/v1/orders` |
-| Conversations | MongoDB | Collection: `conversations` (session_id, messages, context) |
-
-### `conversations` (MongoDB only)
-
-```json
-{
-  "_id": "ObjectId",
-  "session_id": "string",
-  "messages": [
-    { "role": "user | agent", "content": "...", "timestamp": "ISO datetime" }
-  ],
-  "context": {
-    "intent": "browse | recommend | order | inquire",
-    "selected_items": [],
-    "dietary_prefs": [],
-    "budget_max": null
-  },
-  "created_at": "ISO datetime",
-  "updated_at": "ISO datetime"
-}
-```
-
----
-
-## Agent Pipeline (LangGraph)
-
-The agent is orchestrated via a **LangGraph `StateGraph`** with typed `AgentState` flowing through six connected nodes:
-
-```
-User Input
-    │
-    ▼
-┌──────────────────────────────┐
-│  load_conversation           │  ← loads or creates conversation from MongoDB
-└──────────────┬───────────────┘
-               ▼
-┌──────────────────────────────┐
-│  classify_intent             │  ← regex-based intent + dietary/budget extraction
-└──────────────┬───────────────┘
-               ▼
-┌──────────────────────────────┐
-│  fetch_data                  │  ← HTTP calls to cafe-01 API
-│                              │     GET /products, /daily-menu, /orders
-└──────────────┬───────────────┘
-               ▼
-┌──────────────────────────────┐
-│  generate_response           │  ← constructs LLM prompt, calls model, parses JSON
-└──────────────┬───────────────┘
-               ▼
-┌──────────────────────────────┐
-│  execute_actions             │  ← walks action list, mutates context
-│                              │     POST /orders via cafe-01 API
-└──────────────┬───────────────┘
-               ▼
-┌──────────────────────────────┐
-│  persist_conversation        │  ← saves conversation to MongoDB
-└──────────────┬───────────────┘
-               ▼
-          Reply + Actions
-```
-
----
-
-## Getting Started
+## Quick Start
 
 ```bash
-# Install dependencies
+# 1. Install dependencies
 poetry install
 
-# Environment — copy one of the templates
-cp local.env .env    # local MongoDB
-# or: cp dev.env .env  # shared dev server
+# 2. Copy environment template and edit as needed
+cp .env.example .env
+# Set MONGO_URL, DB_NAME, CAFE_API_BASE_URL at minimum
 
-# Activate the virtualenv
-poetry shell
-
-# Start MongoDB (Docker) — if using local
+# 3. Start MongoDB (Docker)
 docker run -d -p 27017:27017 --name cafe-mongo mongo:7
 
-# Seed indexes (creates MongoDB conversation indexes)
+# 4. Seed MongoDB indexes
 poetry run python -m app.database.seed
 
-# Make sure cafe-01 is running (separate project)
-# cd ../cafe-01 && npm run dev
+# 5. Ensure cafe-01 API is running at CAFE_API_BASE_URL
 
-# Run the server
+# 6. Run the server
 poetry run uvicorn app.main:app --reload
-
-# Test the agent
-curl -X POST http://localhost:8000/agent/chat \
-  -H "Content-Type: application/json" \
-  -d '{"session_id": "test-1", "message": "I want something warm and spicy"}'
-
-# Run tests
-poetry run pytest
 ```
 
----
+With `LLM_PROVIDER=mock` (default) the agent works without any API key — it uses a built-in template-based responder.
 
 ## Configuration
 
-Environment variables via `local.env` / `dev.env` / `prod.env` (copy one to `.env`):
+Core environment variables (see `.env.example` for all options):
 
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `MONGO_URL` | yes | MongoDB connection string (conversations only) |
-| `DB_NAME` | yes | Database name (shared with cafe-01) |
-| `AI_MODEL` | yes | Model identifier (e.g. `openai/gpt-oss-120b:free`) |
-| `LLM_PROVIDER` | yes | LLM backend (`mock`, `openai`, `anthropic`, `openrouter`) |
-| `LLM_API_KEY` | no | API key for `openai` / `anthropic` |
-| `OPENROUTER_API_KEY` | no | API key for `openrouter` |
-| `CAFE_API_BASE_URL` | yes | cafe-01 API base URL (e.g. `http://localhost:3000/api/v1`) |
-| `CAFE_API_TEST_SECRET` | no | Test secret to bypass auth in dev |
-| `ENVIRONMENT_NAME` | yes | Environment label |
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `MONGO_URL` | yes | — | MongoDB connection string |
+| `DB_NAME` | yes | — | Database name |
+| `CAFE_API_BASE_URL` | yes | — | cafe-01 API base URL |
+| `LLM_PROVIDER` | no | `mock` | `mock`, `openai`, `anthropic`, or `openrouter` |
+| `LLM_API_KEY` | no | — | API key for `openai`/`anthropic` |
+| `OPENROUTER_API_KEY` | no | — | API key for `openrouter` |
+| `API_KEY` | no | — | If set, all endpoints require `X-API-Key` header |
+| `WHATSAPP_CONTACT` | no | — | Fallback contact when daily menu is empty |
 
-This project shares the `yordanbistro` database with the **cafe-01** project.
+## API Endpoints
+
+All endpoints (except `/health`) require `X-API-Key` header if `API_KEY` is set.
+
+### Agent
+
+| Method | Path | Rate Limit | Description |
+|--------|------|------------|-------------|
+| `POST` | `/agent/chat` | 10/min | Send a message to the agent |
+| `POST` | `/agent/reset?session_id=` | — | Delete conversation history for a session |
+
+### Menu
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/menu` | List full product catalog (filters: `category`, `tag`, `max_price`, `search`) |
+| `GET` | `/menu/categories` | List all product categories |
+| `GET` | `/menu/{id}` | Get a single menu item |
+
+### Orders
+
+| Method | Path | Rate Limit | Description |
+|--------|------|------------|-------------|
+| `POST` | `/orders` | 20/min | Place an order |
+| `GET` | `/orders` | — | List orders by `?session_id=` |
+| `GET` | `/orders/{id}` | — | Get order by ID |
+| `PATCH` | `/orders/{id}/status` | — | Update order status |
+
+### Health
+
+| Method | Path | Rate Limit |
+|--------|------|------------|
+| `GET` | `/health` | 10/min |
+
+## Agent Pipeline (LangGraph)
+
+The agent workflow is a 6-node `StateGraph`:
+
+```
+User Message
+    │
+    ▼
+┌──────────────────────────────────┐
+│  load_conversation               │  Load or create MongoDB document
+├──────────────────────────────────┤
+│  classify_intent                 │  Regex-based intent + dietary/budget extraction
+├──────────────────────────────────┤
+│  fetch_data                      │  HTTP calls to cafe-01 API
+│                                  │  (products, daily-menu, orders)
+├──────────────────────────────────┤
+│  generate_response               │  Build prompt → call LLM → parse JSON
+├──────────────────────────────────┤
+│  execute_actions                 │  add_item, remove_item, apply_offer,
+│                                  │  confirm_order, update_prefs
+├──────────────────────────────────┤
+│  persist_conversation            │  Save to MongoDB
+└──────┬───────────────────────────┘
+       ▼
+  Reply + Actions
+```
+
+**Key constraint:** The agent only recommends items from today's daily menu. The full product catalog is used internally for enrichment (name, price, tags, description lookup) but is never shown directly to the user.
+
+## Testing
+
+```bash
+# All tests (unit only)
+poetry run python -m unittest discover -s tests -v
+
+# Single test file
+poetry run python -m unittest tests.test_intent_classifier -v
+
+# With integration tests (requires cafe-01 API + MongoDB)
+TEST_INTEGRATION=1 poetry run python -m unittest discover -s tests -v
+
+# Lint
+poetry run ruff check app/ tests/
+
+# Format check
+poetry run ruff format --check app/ tests/
+```
+
+Tests use `unittest.IsolatedAsyncioTestCase` for async tests. No pytest dependency.
+
+## Streamlit Demo
+
+A chat-based demo UI is included for interactive testing:
+
+```bash
+poetry run streamlit run streamlit_app.py
+```
+
+Opens a browser UI with:
+- Natural language chat input
+- Session management (auto-generated session IDs)
+- Quick-action buttons for common queries
+- Debug panel showing agent context (intent, selected items, preferences)
+
+## Agent Behavior
+
+The agent follows these rules:
+
+1. **Always mentions price** when suggesting an item
+2. **Always mentions relevant offers** (e.g. "add bread for $2 extra with Soup & Bread Combo")
+3. **Never invents menu items** — only recommends what exists in the database
+4. **Suggests variations** using product details (e.g. gluten-free options, add-ons)
+5. **Confirms before finalizing** — summarizes the order and asks for confirmation
+6. **Handles ambiguity gracefully** — asks 1–2 clarifying questions rather than guessing
+7. **WhatsApp fallback** — if daily menu is empty, provides the configured WhatsApp contact

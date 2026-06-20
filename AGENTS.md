@@ -79,12 +79,20 @@ Classify every user message into one of:
 | `inquire` | "where's my", "status", "how long" |
 | `off_topic` | anything unrelated to cafe/menu |
 
+Also extracts structured preferences from the message:
+
+| Preference | Trigger words | Stored in |
+|------------|---------------|-----------|
+| Dietary | "vegan", "plant-based", "vegetarian", "gluten-free", "healthy" | `context.dietary_prefs` |
+| Tags | "spicy", "hot", "cold", "iced", "sweet", "chocolate", "savory", "hearty", "light", "fresh", "coffee", "latte", "cappuccino" | `context.tag_prefs` |
+| Budget | "under $X", "less than $X", "max $X" | `context.budget_max` |
+
 ### Node: `fetch_data`
 
 Based on intent and context, fetches from cafe-01 API:
 
 - **browse** → `GET /products` + `GET /daily-menu` — only daily menu items are returned as `items`
-- **recommend** → `GET /products` + `GET /daily-menu` — filters daily menu items by dietary prefs/budget
+- **recommend** → `GET /products` + `GET /daily-menu` — filters daily menu items by dietary prefs, tag prefs, and/or budget
 - **order** → `GET /products` + `GET /daily-menu` — only daily menu items available for ordering
 - **inquire** → `GET /orders` by session_id
 
@@ -113,7 +121,7 @@ Parses the LLM response into:
     { "type": "apply_offer", "offer_id": "..." },
     { "type": "remove_item", "menu_item_id": "...", "quantity": 1 },
     { "type": "confirm_order", "notes": "..." },
-    { "type": "update_prefs", "dietary": ["vegan"], "budget": 10.0 }
+    { "type": "update_prefs", "dietary": ["vegan"], "tag_prefs": ["spicy"], "budget": 10.0 }
   ]
 }
 ```
@@ -128,7 +136,7 @@ Walks the `actions` list and mutates `context`:
 | `remove_item` | Removes from `context.selected_items` |
 | `apply_offer` | Sets `context.applied_offer_id` |
 | `confirm_order` | Builds `OrderItem` list, calls `POST /orders` on cafe-01 API |
-| `update_prefs` | Updates `dietary_prefs` / `budget_max` on context |
+| `update_prefs` | Updates `dietary_prefs` / `tag_prefs` / `budget_max` on context |
 
 ### Node: `persist_conversation`
 

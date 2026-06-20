@@ -24,10 +24,9 @@ async def _run(initial: AgentState, message: str, db_return=None):
         mock_db = AsyncMock()
         mock_db.conversations.find_one.return_value = db_return
         stack.enter_context(patch("app.agent.graph.get_db", return_value=mock_db))
-        stack.enter_context(patch("app.agent.graph.get_all_menu_items"))
-        stack.enter_context(patch("app.agent.graph.get_active_offers"))
+        stack.enter_context(patch("app.agent.graph.get_daily_menu_items", return_value=([], None)))
+        stack.enter_context(patch("app.agent.graph.get_active_offers", return_value=[]))
         stack.enter_context(patch("app.agent.graph.get_orders_by_session", return_value=[]))
-        stack.enter_context(patch("app.agent.graph.get_daily_menu", return_value=None))
         stack.enter_context(patch("app.agent.recommender.get_all_menu_items"))
         stack.enter_context(patch("app.agent.recommender.get_offers_for_items"))
         state = dict(initial)
@@ -89,6 +88,14 @@ class TestGraphPipeline(unittest.IsolatedAsyncioTestCase):
     async def test_classify_intent_extracts_budget(self):
         result, _ = await _run(_initial_state(), "Something under $8")
         self.assertEqual(result["context"]["budget_max"], 8.0)
+
+    async def test_classify_intent_extracts_tags(self):
+        result, _ = await _run(_initial_state(), "I want something spicy")
+        self.assertIn("spicy", result["context"]["tag_prefs"])
+
+    async def test_classify_intent_extracts_cold_tags(self):
+        result, _ = await _run(_initial_state(), "show me cold drinks")
+        self.assertIn("cold", result["context"]["tag_prefs"])
 
     async def test_generate_response_produces_reply(self):
         result, _ = await _run(_initial_state(), "What's good?")
