@@ -12,12 +12,12 @@ from app.agent.intent_classifier import (
     classify_intent,
     extract_budget,
     extract_dietary_prefs,
+    extract_tags,
 )
 from app.agent.prompt_builder import build_prompt, parse_llm_response
 from app.database.mongodb import get_db
 from app.models.conversation import Context, Message
-from app.services.api_client import get_daily_menu
-from app.services.menu_service import get_all_menu_items
+from app.services.menu_service import get_daily_menu_items
 from app.services.offer_service import get_active_offers
 from app.services.order_service import create_order, get_orders_by_session
 
@@ -59,6 +59,10 @@ async def classify_intent_node(state: AgentState) -> dict:
     if prefs:
         context.dietary_prefs = list(set(context.dietary_prefs + prefs))
 
+    tags = extract_tags(msg)
+    if tags:
+        context.tag_prefs = list(set(context.tag_prefs + tags))
+
     budget = extract_budget(msg)
     if budget is not None:
         context.budget_max = (
@@ -68,39 +72,12 @@ async def classify_intent_node(state: AgentState) -> dict:
     return {"context": context.model_dump()}
 
 
-async def _enrich_daily_menu(
-    daily_items: list[dict], product_lookup: dict[str, dict]
-) -> list[dict]:
-    enriched = []
-    for entry in daily_items:
-        pid = entry.get("productId")
-        product = product_lookup.get(pid) if pid else None
-        enriched.append(
-            {
-                **entry,
-                "_id": pid,
-                "name": product["name"] if product else pid,
-                "category": product.get("category") if product else None,
-                "description": product.get("description") if product else None,
-                "tags": product.get("tags", []) if product else [],
-            }
-        )
-    return enriched
-
-
 async def fetch_data(state: AgentState) -> dict:
     context = Context(**state["context"])
     intent = context.intent
     data = {"items": [], "offers": [], "orders": [], "daily_menu": []}
 
-    daily_menu_data = await get_daily_menu()
-    daily_menu_date = daily_menu_data.get("date") if daily_menu_data else None
-    raw_daily_items = daily_menu_data.get("items", []) if daily_menu_data else []
-
-    all_items = await get_all_menu_items()
-    product_map = {i.get("_id"): i for i in all_items}
-
-    enriched_daily = await _enrich_daily_menu(raw_daily_items, product_map)
+    enriched_daily, daily_menu_date = await get_daily_menu_items()
 
     if intent == "browse":
         offers = await get_active_offers()
@@ -119,6 +96,12 @@ async def fetch_data(state: AgentState) -> dict:
                 item
                 for item in filtered
                 if any(pref in item.get("tags", []) for pref in context.dietary_prefs)
+            ]
+        if context.tag_prefs:
+            filtered = [
+                item
+                for item in filtered
+                if any(pref in item.get("tags", []) for pref in context.tag_prefs)
             ]
         if context.budget_max is not None:
             filtered = [item for item in filtered if item.get("price", 0) <= context.budget_max]
@@ -141,6 +124,15 @@ async def fetch_data(state: AgentState) -> dict:
     elif intent == "inquire":
         orders = await get_orders_by_session(state["session_id"])
         data = {"orders": orders, "daily_menu_date": daily_menu_date}
+
+    elif intent == "off_topic":
+        offers = await get_active_offers()
+        data = {
+            "items": enriched_daily,
+            "offers": offers,
+            "daily_menu": enriched_daily,
+            "daily_menu_date": daily_menu_date,
+        }
 
     return {"data": data}
 
@@ -166,7 +158,11 @@ async def generate_response(state: AgentState) -> dict:
     if settings.llm_provider != "mock":
         raw = await _call_llm(prompt)
     else:
-        raw = _mock_llm_response(state)
+        try:
+            raw = _mock_llm_response(state)
+        except (KeyError, TypeError, ValueError) as e:
+            logger.error("Mock LLM response failed: %s", e)
+            raw = '{"reply": "Let me check our menu... Give me just a moment!", "actions": []}'
 
     reply, actions = parse_llm_response(raw)
 
@@ -296,22 +292,37 @@ def _mock_llm_response(state: AgentState) -> str:
     if intent == "browse":
         if not daily_menu:
             return _no_menu_reply()
-        lines.append("Here's what's available today:")
+
+        msg = state.get("message", "").lower().strip()
+        is_greeting = bool(
+            re.search(r"\b(hi|hello|hey|good morning|good afternoon|good evening)\b", msg)
+        )
+
+        if is_greeting:
+            lines.append("Hello there! Welcome to **Yordan Bistró**! ☕")
+            lines.append("")
+        lines.append("Here's what's available on our menu today:")
         for entry in daily_menu:
             name = entry.get("name", entry.get("productId", "Item"))
-            ptype = entry.get("type", "menu")
             price = entry.get("price", 0)
             tags = entry.get("tags", [])
-            tag_str = f" ({', '.join(tags)})" if tags else ""
-            lines.append(f"  \u2022 **{name}**{tag_str} \u2014 ${price:.2f} ({ptype})")
-        lines.append("")
-        lines.append("Most items can be customized \u2014 ask me about add-ons or variations!")
+            desc = entry.get("description", "")
+            details = desc
+            if tags:
+                details = details + f" [{', '.join(tags)}]" if details else f"[{', '.join(tags)}]"
+            detail_str = f" — {details}" if details else ""
+            lines.append(f"  \u2022 **{name}** \u2014 ${price:.2f}{detail_str}")
         if offers:
             lines.append("")
             lines.append("We also have some great deals running:")
             for o in offers:
-                lines.append(f"  \u2022 {o['title']} \u2014 {o['description']}")
-        lines.append("Anything catch your eye?")
+                title = o.get("title", "")
+                disc = o.get("discount_percent", 0)
+                desc = o.get("description", "")
+                lines.append(f"  \u2022 **{title}** ({disc:.0f}% off) \u2014 {desc}")
+        lines.append("")
+        lines.append("Most items can be customized \u2014 ask me about add-ons or variations!")
+        lines.append("What sounds good to you today?")
         return '{"reply": "' + "\\n".join(lines).replace('"', '\\"') + '"}'
 
     elif intent == "recommend":
@@ -319,49 +330,76 @@ def _mock_llm_response(state: AgentState) -> str:
             return _no_menu_reply()
         lines.append("Great choices! Here's what I'd recommend:")
         for i, item in enumerate(items[:5], 1):
+            name = item.get("name", item.get("productId", "Item"))
+            price = item.get("price", 0)
             tags = item.get("tags", [])
-            tag_str = f" ({', '.join(tags)})" if tags else ""
-            lines.append(f"  {i}. **{item['name']}**{tag_str} \u2014 ${item['price']:.2f}")
-            desc = item.get("description")
-            if desc:
-                lines.append(f"     {desc}")
-        lines.append("")
-        lines.append("Want to mix and match? I can suggest combos or tweak any item for you!")
+            desc = item.get("description", "")
+            details = desc
+            if tags:
+                details = details + f" [{', '.join(tags)}]" if details else f"[{', '.join(tags)}]"
+            detail_str = f" — {details}" if details else ""
+            lines.append(f"  {i}. **{name}** \u2014 ${price:.2f}{detail_str}")
         matching_offers = [
             o
             for o in offers
             if any(
                 cat in o.get("applicable_categories", [])
-                for cat in set(i["category"] for i in items)
+                for cat in set(i.get("category", "") for i in items)
             )
         ]
         if matching_offers:
             lines.append("")
             lines.append("Don't miss these deals:")
             for o in matching_offers:
-                lines.append(f"  \u2022 {o['title']} \u2014 save {o['discount_percent']:.0f}%!")
+                title = o.get("title", "Deal")
+                disc = o.get("discount_percent", 0)
+                lines.append(f"  \u2022 {title} \u2014 save {disc:.0f}%!")
+        lines.append("")
         lines.append("Want me to add any of these to your order?")
         return '{"reply": "' + "\\n".join(lines).replace('"', '\\"') + '"}'
 
     elif intent == "order":
         if not daily_menu:
             return _no_menu_reply()
-        return '{"reply": "Sure! Let me check what you\\u2019d like. Which item are you interested in?"}'
+        lines.append("Sure! Here's what we have today \u2014 take your pick:")
+        for entry in daily_menu:
+            name = entry.get("name", entry.get("productId", "Item"))
+            price = entry.get("price", 0)
+            tags = entry.get("tags", [])
+            desc = entry.get("description", "")
+            details = desc
+            if tags:
+                details = details + f" [{', '.join(tags)}]" if details else f"[{', '.join(tags)}]"
+            detail_str = f" — {details}" if details else ""
+            lines.append(f"  \u2022 **{name}** \u2014 ${price:.2f}{detail_str}")
+        lines.append("")
+        lines.append("Which item would you like to order?")
+        return '{"reply": "' + "\\n".join(lines).replace('"', '\\"') + '"}'
 
     elif intent == "inquire":
         orders = data.get("orders", [])
         if orders:
             latest = orders[0]
+            order_id = str(latest.get("_id", ""))[-6:]
+            status = latest.get("status", "unknown")
+            total = latest.get("total", 0)
             return (
                 '{"reply": "Your latest order (#'
-                + latest["_id"][-6:]
+                + order_id
                 + ") is currently **"
-                + latest["status"]
+                + status
                 + "**. Total: $"
-                + f"{latest['total']:.2f}"
+                + f"{total:.2f}"
                 + '."}'
             )
         return '{"reply": "I don\\u2019t see any orders under this session yet. Would you like to place one?"}'
+
+    elif intent == "off_topic":
+        return (
+            '{"reply": "I\\u2019m here to help with our cafe menu and orders! '
+            + "Feel free to ask about today\\u2019s specials, place an order, "
+            + 'or check on an existing one. What can I do for you?"}'
+        )
 
     return '{"reply": "I\\u2019m here to help with our menu and orders! What can I get for you?"}'
 
