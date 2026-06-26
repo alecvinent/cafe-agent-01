@@ -1,5 +1,8 @@
 import re
 
+GREETING_PATTERNS = [
+    r"\b(hi|hello|hey|good morning|good afternoon|good evening)\b",
+]
 BROWSE_PATTERNS = [
     r"\b(what do you have|show me|menu|list|display|what.*available)\b",
     r"\b(what.*serve|do you have|got)\b",
@@ -9,7 +12,7 @@ RECOMMEND_PATTERNS = [
     r"\b(want|would like|craving|in the mood for)\b",
 ]
 ORDER_PATTERNS = [
-    r"\b(i.?ll take|can i get|add|i want|i.?ll have|give me)\b",
+    r"\b(i.?ll take|can i get|add|i.?ll have|give me)\b",
     r"\b(order|put me down for)\b",
 ]
 INQUIRE_PATTERNS = [
@@ -28,8 +31,10 @@ def classify_intent(message: str) -> str:
         return "recommend"
     if re.search(r"|".join(BROWSE_PATTERNS), msg):
         return "browse"
+    if re.search(r"|".join(GREETING_PATTERNS), msg):
+        return "browse"
 
-    return "recommend"
+    return "off_topic"
 
 
 def extract_dietary_prefs(message: str) -> list[str]:

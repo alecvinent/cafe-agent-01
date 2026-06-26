@@ -24,6 +24,7 @@ class Context(BaseModel):
             "example": {
                 "intent": "order",
                 "dietary_prefs": ["vegan"],
+                "tag_prefs": ["spicy"],
                 "budget_max": 10.0,
                 "selected_items": ["665a1b2c3d4e5f6a7b8c9d0e"],
                 "current_order_items": [],
@@ -33,6 +34,7 @@ class Context(BaseModel):
     )
     intent: str = "browse"  # browse | recommend | order | inquire | off_topic
     dietary_prefs: list[str] = []
+    tag_prefs: list[str] = []
     budget_max: float | None = None
     selected_items: list[str] = []
     current_order_items: list[dict] = []

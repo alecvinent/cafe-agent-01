@@ -8,7 +8,11 @@ client: AsyncIOMotorClient | None = None
 
 async def connect_db():
     global client
-    client = AsyncIOMotorClient(settings.mongo_url)
+    client = AsyncIOMotorClient(
+        settings.mongo_url,
+        serverSelectionTimeoutMS=5000,
+        connectTimeoutMS=5000,
+    )
     db = client[settings.db_name]
 
     await db.menu_items.create_index([("name", ASCENDING)])
